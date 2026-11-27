@@ -6,6 +6,7 @@ vmxlib selftest
   ok    EPT_POINTER_HIGH encoding
   ok    VMCS_LINK_POINTER encoding
   ok    field_decode round trip with high bit
+  ok    field index is masked to nine bits
   ok    field_name lookup
   ok    field_by_name lookup
   ok    unknown field name
@@ -14,6 +15,7 @@ vmxlib selftest
   ok    unlocked feature control is not legal
   ok    adjust_controls forces must-be-1 bits
   ok    impossible bits outside allowed-1
+  ok    must-be-1 bits are not counted as impossible
   ok    fix_cr applies fixed0
   ok    cr_conflicts reports missing fixed0
   ok    fix_cr masks off fixed1-forbidden bits
@@ -37,6 +39,7 @@ vmxlib selftest
   ok    misaligned large-page hpa is rejected
   ok    no-permission EPT entry is rejected
   ok    out-of-range memory type is rejected
+  ok    reserved EPT memory type 7 is rejected by both encoders
   ok    null output pointer is rejected
   ok    checked encoder matches unchecked for valid input
 

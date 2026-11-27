@@ -99,7 +99,10 @@ public:
         policy_ = p;
         if (hook_count_ && !rebuild_view1()) {
             policy_ = old;
-            rebuild_view1();
+            if (!rebuild_view1()) {
+                head_ = kNoIdx;
+                hook_count_ = 0;
+            }
             return false;
         }
         return true;

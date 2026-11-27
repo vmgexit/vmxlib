@@ -47,7 +47,8 @@ struct Field {
 };
 
 constexpr uint32_t field_encode(Width w, Area a, uint32_t index, bool high = false) {
-    return ((uint32_t)w << 13) | ((uint32_t)a << 10) | (index << 1) | (high ? 1u : 0u);
+    return ((uint32_t)w << 13) | ((uint32_t)a << 10) | ((index & 0x1ff) << 1) |
+           (high ? 1u : 0u);
 }
 
 constexpr Field field_decode(uint32_t e) {
@@ -313,7 +314,7 @@ inline uint32_t adjust_controls(uint32_t desired, uint64_t cap) {
 }
 
 inline uint32_t impossible_control_bits(uint32_t desired, uint64_t cap) {
-    return desired & ~((uint32_t)(cap >> 32) | (uint32_t)cap);
+    return desired & ~(uint32_t)(cap >> 32);
 }
 
 inline uint64_t fix_cr(uint64_t cr, uint64_t fixed0, uint64_t fixed1) {
@@ -347,7 +348,7 @@ inline bool ept_entry_encode_checked(uint64_t hpa, bool r, bool w, bool x,
     if (hpa & ~kPhysAddrMask) return false;
     if (hpa & 0xFFFULL) return false;
     if (large && (hpa & 0x1FFFFFULL)) return false;
-    if (mem_type > 7) return false;
+    if (mem_type > 6) return false;
     if (!r && !w && !x) return false;
     *out = ept_entry_encode(hpa, r, w, x, mem_type, large);
     return true;
@@ -377,7 +378,7 @@ inline bool eptp_encode_checked(uint64_t pml4_pa, uint8_t mem_type,
                                 uint8_t walk_levels, bool ad, uint64_t* out) {
     if (!out) return false;
     if (walk_levels != 4 && walk_levels != 5) return false;
-    if (mem_type > 7) return false;
+    if (mem_type > 6) return false;
     if (pml4_pa & ~kPhysAddrMask) return false;
     if (pml4_pa & 0xFFFULL) return false;
     uint64_t pwl = walk_levels == 5 ? kEptpPwl5 : kEptpPwl4;

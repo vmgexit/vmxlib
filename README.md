@@ -5,11 +5,12 @@ up staring at in WinDbg after a failed `vmlaunch`. Also a pure-logic SLAT hook
 model, `slathook.h`, for working through EPT/NPT code-hook bookkeeping without a
 driver, a VM, or a reboot.
 
-status: tables, formulas and the SLAT model are verified against a 103-case
+status: tables, formulas and the SLAT model are verified against a 106-case
 selftest that runs on every build. the intrinsics wrappers compile in ring 3 but
-are only *callable* in ring 0 — they are there so a kernel driver can include
-the header directly. the selftest covers negative cases: unmapped GPAs, rejected hook
-inputs, allocation exhaustion, invalid EPTP encodings and SMX-scoped VMXON.
+are only *callable* in ring 0. the headers include only `<cstdint>`, `<cstddef>`
+and `<intrin.h>` and make no CRT calls; no kernel-mode build was tested here.
+the selftest covers negative cases: unmapped GPAs, rejected hook inputs,
+allocation exhaustion, invalid EPTP encodings and SMX-scoped VMXON.
 
 [sdm]: https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html
 [uapi]: https://github.com/torvalds/linux/blob/master/arch/x86/include/uapi/asm/vmx.h
@@ -65,7 +66,7 @@ main()
   ↳ exit / err                 exit reason and instruction error tables
   ↳ field / enc / fields       VMCS encoding lookup
   ↳ slat / slathook            SLAT simulation
-  ↳ selftest                   run all 103 assertions, exit non-zero on failure
+  ↳ selftest                   run all 106 assertions, exit non-zero on failure
 ```
 
 There is no runtime state. `vmxctl` is a pure function of its arguments;
@@ -83,7 +84,7 @@ vmxlib/
 │                             hook entries, per-core invalidation bitmap
 ├── src/
 │   └── vmxctl.cpp            CLI + selftest (the only translation unit)
-├── build.bat                 cl → vmxctl.exe → selftest
+├── build.bat                 cl → vmxctl.exe → selftest → smoke
 ├── example/                  captured CLI output
 ├── notes.txt                 where the SDM and the kernel disagree
 ├── LICENSE                   MIT
@@ -142,8 +143,8 @@ slathook selftest
 `vmxctl.exe` has no runtime DLL dependency. It does not make that CRT
 kernel-compatible: `/MT` is a setting of this executable, not a property of
 the headers. `vmx.h` and `slathook.h` include only `<cstdint>`, `<cstddef>` and
-(on MSVC x64) `<intrin.h>` and make no CRT calls, which is why they can be
-included from a driver built with its own kernel-mode settings.
+(on MSVC x64) `<intrin.h>` and make no CRT calls. No kernel-mode build was run
+here.
 
 ---
 
@@ -183,8 +184,11 @@ IA32_VMX_BASIC  0x00D810000000001A
   vmcs revision      0x0000001A
   vmxon/vmcs size    4096 bytes (0x1000)
   memory type        6 (WB)
+  32-bit phys only   no
+  dual monitor smi   no
   ins/outs info      yes
   true controls      yes
+  no hw error code   no
   -> region_init(rev 0x1A, 4096 bytes)
 ```
 
@@ -206,8 +210,8 @@ More output in `example/`.
 
 `field_encode` / `field_decode` and a table of 155 named encodings live in
 `vmx.h`. The table is a flat `constexpr FieldName[]`, so `field_name` and
-`field_by_name` are linear scans over 155 entries — fast enough for a debugger
-tool and small enough to eyeball.
+`field_by_name` are linear scans over 155 entries. The index is masked to bits
+9:1, so `enc 3 2 512 hi` produces the same encoding as `enc 3 2 0 hi`.
 
 | encoding | name | width | area | index |
 | --- | --- | --- | --- | --- |
@@ -245,11 +249,10 @@ uint64_t fix_cr(uint64_t cr, uint64_t fixed0, uint64_t fixed1) {
 }
 ```
 
-`IA32_VMX_TRUE_*_CTLS` (0x48D–0x490) should be used instead of the legacy
-0x481–0x484 when `IA32_VMX_BASIC` bit 55 is set. `basic_decode` reports that
-bit. `impossible_control_bits` tells you which bits of a desired control value
-cannot be set at all, which is usually the reason a `vmlaunch` fails with
-VM-instruction error 7.
+When `IA32_VMX_BASIC` bit 55 is set the SDM directs you to
+`IA32_VMX_TRUE_*_CTLS` (0x48D–0x490) instead of the legacy 0x481–0x484;
+`basic_decode` reports the bit. `impossible_control_bits` returns desired bits
+the allowed-1 mask cannot satisfy; it ignores the must-be-1 low dword.
 
 ---
 
@@ -278,12 +281,14 @@ upper flags (`FAILED_VMENTRY` bit 31, `SGX_ENCLAVE_MODE` bit 27).
 ### Checked versus unchecked helpers
 
 `ept_entry_encode()` is a raw bit-packing helper: it masks the physical address
-and accepts whatever the caller supplies. `eptp_encode()` is stricter — it goes
-through `eptp_encode_checked()` and returns 0 for a bad walk level, memory type
-or alignment. Use `ept_entry_encode_checked()` and `eptp_encode_checked()` when
-inputs are not already known good: they reject misaligned addresses, addresses
-outside the 52-bit mask, unsupported memory types, large pages that are not
-2 MiB aligned, unsupported page-walk levels, and entries with no R/W/X bits.
+and accepts whatever the caller supplies. `eptp_encode()` routes through
+`eptp_encode_checked()` and returns 0 for a bad walk level, memory type or
+alignment. Use the checked variants when inputs are not already known good.
+`ept_entry_encode_checked()` rejects misaligned addresses, addresses outside the
+52-bit mask, memory types above 6, large pages that are not 2 MiB aligned, and
+entries with no R/W/X bits. `eptp_encode_checked()` rejects misaligned or
+out-of-range PML4 addresses, unsupported page-walk levels and memory types
+above 6.
 
 `eptp_decode()` reports `valid = false` and `walk_levels = 0` for a reserved
 page-walk-length encoding. It does not normalise an invalid hardware value into
@@ -358,9 +363,9 @@ Removing the last hook restores `view0` and tears `view1` down. `find_hook`,
 
 `Policy::kIntel` is execute-only: only the hooked page loses X in `view0`.
 `Policy::kAmd` inverts it — NPT entries have no read bit, so execute-only pages
-are impossible. In `view1` every non-hooked page is made non-executable and a
-nested page fault occurs on each execution of a hooked page. The inversion is
-AMD-only here; `build_view1()` gates it on `policy_ == Policy::kAmd`, and on
+are impossible. In `view1` every non-hooked page is made non-executable, so a
+nested page fault occurs on each execution of a non-hooked page. The inversion is
+AMD-only here; `rebuild_view1()` gates it on `policy_ == Policy::kAmd`, and on
 Intel only the hooked page changes.
 
 ### Invalidation
@@ -375,7 +380,7 @@ the flush is gated on the bitmap rather than performed on every NMI.
 
 ## Verification
 
-`vmxctl selftest` runs 103 assertions. The first 40 cover `vmx.h`: field
+`vmxctl selftest` runs 106 assertions. The first 43 cover `vmx.h`: field
 encoding round trips, MSR decodes, `adjust_controls`, `fix_cr`, EPT/EPTP
 formats, exit reasons, VM-instruction errors, SMX-scoped VMXON, invalid EPTP
 page-walk encodings and checked-encoder rejections. The remaining 63 cover
@@ -392,8 +397,9 @@ page-walk encodings and checked-encoder rejections. The remaining 63 cover
 - view teardown and execute restoration after the last hook is removed
 - AMD non-hooked-page execute faults with reads unaffected
 - hook-table capacity at 256, clean drain, and free-slot reuse
-- rejection of shadow addresses above the 44-bit PFN limit, misaligned GPAs
-  and misaligned shadow HPAs, with no partial state left behind
+- 4K-alignment of GPAs before insertion; rejection of shadow addresses above
+  the 44-bit PFN limit and of misaligned shadow HPAs, with no partial state
+  left behind
 - page-table arena exhaustion, failed clone rollback, and verification that
   every accepted hook is installed in both views
 
@@ -409,8 +415,8 @@ slathook selftest
   PASS
 ```
 
-No driver, no VM, no reboot. `slathook.h` is a model, so its results are
-properties of the bookkeeping, not claims about hardware behaviour.
+Nothing here loads a driver or starts a VM. `slathook.h` is a model, so its
+results are properties of the bookkeeping, not claims about hardware behaviour.
 
 ---
 
@@ -420,10 +426,9 @@ properties of the bookkeeping, not claims about hardware behaviour.
   violation qualification), vol 3D appendix B (VMCS field encodings)
 - [Linux `include/uapi/asm/vmx.h`][uapi] and
   [`arch/x86/include/asm/vmx.h`][asmvmx] for exit reasons and field encodings
-- [hyper-reV §4.5][hyperrev] for the SLAT hook state machine that `slathook.h`
-  models. read for the architecture, not copied
-- `notes.txt` records where the SDM revision I read and the Linux headers
-  disagree
+- [hyper-reV §4.5][hyperrev] as an architectural reference for the SLAT hook
+  state machine; the model here is independent
+- `notes.txt` records where the SDM and the Linux headers disagree
 
 ---
 

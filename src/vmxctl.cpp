@@ -153,7 +153,9 @@ static int do_err(const char* a) {
 
 static int do_field(const char* a) {
     uint32_t enc;
-    if (a[0] == '0' && (a[1] == 'x' || a[1] == 'X')) enc = (uint32_t)num(a);
+    char* end = nullptr;
+    unsigned long long v = strtoull(a, &end, 0);
+    if (end && *end == '\0' && v <= 0xFFFF) enc = (uint32_t)v;
     else enc = field_by_name(a);
     if (enc == 0xFFFFFFFFu) {
         printf("no such field: %s\n", a);
@@ -383,9 +385,9 @@ static int selftest_slat() {
         const HookEntry* he = x.find_hook(accepted[i]);
         if (!he) { all_installed = false; break; }
         Translation o = x.translate(he->gpa, kX, false);
-        Translation h = x.translate(he->gpa, kX, true);
+        Translation hook_t = x.translate(he->gpa, kX, true);
         if (!o.mapped || o.stop != Stop::kExecute ||
-            !h.mapped || h.hpa != ((uint64_t)he->shadow_pfn << 12)) {
+            !hook_t.mapped || hook_t.hpa != ((uint64_t)he->shadow_pfn << 12)) {
             all_installed = false;
             break;
         }
@@ -419,6 +421,9 @@ static int selftest() {
     Field f = field_decode(0x201B);
     ck(f.width == Width::W64 && f.area == Area::Control && f.index == 13 && f.high,
        "field_decode round trip with high bit");
+    ck(field_encode(Width::Natural, Area::Host, 512) ==
+       field_encode(Width::Natural, Area::Host, 0),
+       "field index is masked to nine bits");
     ck(strcmp(field_name(0x681E), "GUEST_RIP") == 0, "field_name lookup");
     ck(field_by_name("HOST_RIP") == 0x6C16, "field_by_name lookup");
     ck(field_by_name("NOPE") == 0xFFFFFFFFu, "unknown field name");
@@ -436,6 +441,8 @@ static int selftest() {
     uint64_t cap = (0x7FULL << 32) | 0x1;
     ck(adjust_controls(0x40, cap) == 0x41, "adjust_controls forces must-be-1 bits");
     ck(impossible_control_bits(0x100, cap) == 0x100, "impossible bits outside allowed-1");
+    ck(impossible_control_bits(0x40, ((0x1ULL << 32) | 0x1)) == 0x40,
+       "must-be-1 bits are not counted as impossible");
 
     ck(fix_cr(0, 0x20, ~0ULL) == 0x20, "fix_cr applies fixed0");
     ck(cr_conflicts(0, 0x20, ~0ULL) == 0x20, "cr_conflicts reports missing fixed0");
@@ -491,6 +498,9 @@ static int selftest() {
        "no-permission EPT entry is rejected");
     ck(!ept_entry_encode_checked(0x1000, true, true, false, 9, false, &checked),
        "out-of-range memory type is rejected");
+    ck(!ept_entry_encode_checked(0x1000, true, true, false, 7, false, &checked) &&
+       !eptp_encode_checked(0x1000, 7, 4, false, &checked),
+       "reserved EPT memory type 7 is rejected by both encoders");
     ck(!ept_entry_encode_checked(0x1000, true, true, false, 6, false, nullptr),
        "null output pointer is rejected");
     ck(ept_entry_encode_checked(0x200000, true, true, true, 6, true, &checked) &&
