@@ -104,7 +104,7 @@ address mask, so an entry is either a leaf or a table pointer with no ambiguity.
 The model is deliberately not executable — it is a bookkeeping sandbox, not a
 hypervisor.
 
-**Sizing.** `vmx.h` is 583 lines, `slathook.h` 462, `vmxctl.cpp` 528. The
+**Sizing.** `vmx.h` is 584 lines, `slathook.h` 465, `vmxctl.cpp` 538. The
 `Slat` arena is 16 page-sized tables by default (64 KiB), which is enough for
 the split/merge and hook tests; change `kMaxPages` if you want to model a
 larger guest.
